@@ -18,43 +18,35 @@ enum BlockFeed {
         return "{ \(trimmed); }; printf '\\n__AGENT_TERM_EXIT:%s\\n' $?\n"
     }
 
-    /// From a terminal screen snapshot, return the output that belongs to `command`.
-    /// If the snapshot contains a line `__AGENT_TERM_EXIT:N`, set exit and done.
-    /// Strip that marker line from the returned text.
+    /// Output that belongs to this command.
+    /// The cut is the wrapper `{ command; }`, not a search for the command text,
+    /// so a later copy of that text does not steal the slice. The exit marker
+    /// counts only after that wrapper. Text from an older command stays before it.
     static func output(from screen: String, command: String) -> (text: String, exit: Int?, done: Bool) {
-        var candidate = slice(screen, afterLast: command)
-        if candidate.hasPrefix("; };") || candidate.hasPrefix(";}") {
-            if let nl = candidate.firstIndex(of: "\n") {
-                candidate = String(candidate[candidate.index(after: nl)...])
-            } else {
-                candidate = ""
-            }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { return ("", nil, false) }
+        let anchor = "{ \(trimmed); }"
+        guard let range = screen.range(of: anchor, options: .backwards) else {
+            return ("", nil, false)
         }
-        if let printf = candidate.range(of: "printf"),
-           let nl = candidate[printf.lowerBound...].firstIndex(of: "\n"),
-           candidate[printf.lowerBound..<nl].contains("__AGENT_TERM_EXIT") {
-            candidate = String(candidate[candidate.index(after: nl)...])
+        var region = String(screen[range.upperBound...])
+        if let nl = region.firstIndex(of: "\n") {
+            region = String(region[region.index(after: nl)...])
+        } else {
+            region = ""
         }
-        var lines = candidate.components(separatedBy: "\n")
+        var lines = region.components(separatedBy: "\n")
         var exit: Int?
         var done = false
-        if let index = lines.lastIndex(where: { markerExit($0) != nil }) {
+        if let index = lines.firstIndex(where: { markerExit($0) != nil }) {
             exit = markerExit(lines[index])
             done = true
-            lines.remove(at: index)
-            let blankBefore = index - 1
-            if lines.indices.contains(blankBefore), lines[blankBefore].trimmingCharacters(in: .whitespaces).isEmpty {
-                lines.remove(at: blankBefore)
+            lines = Array(lines[..<index])
+            if let last = lines.indices.last, lines[last].trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.remove(at: last)
             }
         }
         return (trimTrailing(lines.joined(separator: "\n")), exit, done)
-    }
-
-    private static func slice(_ screen: String, afterLast command: String) -> String {
-        guard command.isEmpty == false, let range = screen.range(of: command, options: .backwards) else {
-            return screen
-        }
-        return String(screen[range.upperBound...])
     }
 
     private static func markerExit(_ line: String) -> Int? {

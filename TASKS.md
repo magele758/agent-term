@@ -1,6 +1,12 @@
 # agent-term 任务清单
 
-给接手的 Agent。先读「现状」，再按剩下的项做。每项写了改哪个文件、做到什么算完。
+给接手的 Agent。这份清单记录已经做完的行为。还没做完的正确性问题和后续特性在 [docs/PRD.md](docs/PRD.md)。`PLAN.md` 是过时的 v1 spike，不要按它施工。
+
+不打开窗口的检查：
+
+```bash
+scripts/verify.sh
+```
 
 ## 现状（已完成，不要重做）
 

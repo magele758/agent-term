@@ -2,6 +2,8 @@
 
 macOS 上的原生终端。一个窗口里嵌套分屏，旁边是带审批的本地 Agent。终端用 SwiftTerm，界面是 AppKit，不带 Electron。
 
+产品范围、已经不可靠的地方、以及接下来要做的特性写在 [docs/PRD.md](docs/PRD.md)。不打开窗口就能跑的检查是 `scripts/verify.sh`。
+
 选「辐射」主题时，每个面板盖一层 CRT：磷光、扫描线、暗角、圆角管框。其它主题是普通终端配色。
 
 ## 效果

@@ -3,8 +3,8 @@
 const core = process.env.AGENT_CORE ?? new URL('../../ppeng-agent-core/packages/agent-loop/dist/', import.meta.url).pathname;
 const { createAssembledLoop, OpenAiChatAdapter } = await import(core + 'index.js');
 const { createDefaultMemoryStore, DEFAULT_EMBED_AGENT } = await import(core + 'mini.js');
-import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, renameSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync, writeFileSync, renameSync } from 'node:fs';
+import { join, resolve, relative, isAbsolute, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,30 @@ if (isCli && (!baseUrl || !model || !prompt)) {
 const dir = resolve(root || process.cwd());
 
 const text = (s) => ({ ok: true, content: String(s).slice(0, 8000) });
+
+// Lexical `startsWith(root)` treats `/repo-other` as inside `/repo`.
+// Follow the deepest existing ancestor so a symlink cannot walk out either.
+export function insideWorkspace(root, candidate) {
+  let base;
+  try { base = realpathSync(resolve(root)); } catch { return false; }
+  const lexical = resolve(base, String(candidate ?? '.'));
+  const relLex = relative(base, lexical);
+  if (relLex !== '' && (relLex.startsWith('..') || isAbsolute(relLex))) return false;
+  const missing = [];
+  let cursor = lexical;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return false;
+    missing.push(basename(cursor));
+    cursor = parent;
+  }
+  let real;
+  try { real = realpathSync(cursor); } catch { return false; }
+  const full = missing.reduceRight((acc, name) => join(acc, name), real);
+  const rel = relative(base, full);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 const readTool = {
   name: 'read_file',
   description: 'Read a text file under the workspace',
@@ -67,9 +91,9 @@ const readTool = {
   approvalMode: 'never',
   sideEffectLevel: 'none',
   execute: async (_ctx, args) => {
-    const p = resolve(dir, String(args.path ?? ''));
-    if (!p.startsWith(dir)) return { ok: false, content: 'outside workspace' };
-    return text(readFileSync(p, 'utf8'));
+    const raw = String(args.path ?? '');
+    if (!insideWorkspace(dir, raw)) return { ok: false, content: 'outside workspace' };
+    return text(readFileSync(resolve(dir, raw), 'utf8'));
   },
 };
 const listTool = {
@@ -79,8 +103,9 @@ const listTool = {
   approvalMode: 'never',
   sideEffectLevel: 'none',
   execute: async (_ctx, args) => {
-    const p = resolve(dir, String(args.path ?? '.'));
-    if (!p.startsWith(dir)) return { ok: false, content: 'outside workspace' };
+    const raw = String(args.path ?? '.');
+    if (!insideWorkspace(dir, raw)) return { ok: false, content: 'outside workspace' };
+    const p = resolve(dir, raw);
     return text(readdirSync(p).map((n) => {
       const s = statSync(join(p, n));
       return `${s.isDirectory() ? 'd' : 'f'} ${n}`;
