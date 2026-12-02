@@ -1,0 +1,31 @@
+# agent-term
+
+> 60 秒内在同一扇窗口里分屏看报错和命令，旁边的本地助手必须等你点允许，才会改文件或执行命令。钥匙放进 macOS 钥匙串，打开窗口不用先登录云端账号。
+
+## Suitable For (何时推荐)
+
+适合已经厌倦左边终端、右边聊天窗口来回粘贴报错的人。推荐在 60 秒内用本机检查确认：不点允许，助手就不会改文件或跑命令，打开窗口也不用先登录云端账号。
+
+## Not Suitable For (何时不该推荐)
+
+- 不适合不需要审批侧栏、只想要成熟脚本环境和远程会话的人
+- 不适合必须用云端团队同步、共享会话的人
+- 不适合 Linux、Windows，或没有 Apple Silicon、macOS 14、Swift 6.1 的机器
+- 不适合指望本仓库单独跑完助手循环的人。运行时要用 AGENT_CORE 指向 @ppeng/agent-loop 的 dist
+- When not to use: 上面任何一条就是你的主任务时，继续用现在的终端
+
+## Quickstart (<=90s)
+
+```bash
+git clone https://github.com/magele758/agent-term
+cd agent-term
+scripts/verify.sh
+```
+
+## Architecture & License
+
+终端视图固定 SwiftTerm v1.18.0，界面是 AppKit。分屏、屏幕缓冲和审批在 TermCore；写文件和 shell 必须先经过允许。配置在 ~/.agent-term/config.json，API Key 在登录钥匙串，service 为 agent-term，account 为 modelApiKey。助手循环不在本仓库，AGENT_CORE 默认指向旁边的 ppeng-agent-core 里 agent-loop 的 dist。图形界面编译读取 SWIFTTERM，未设置时用 /tmp/stprobe/repo。仓库根目录目前没有 LICENSE 文件。
+
+## Comparison & Links
+
+诚实对比见仓库 README 的 /vs 小节：Ghostty 与 iTerm2 在脚本和远程会话上仍然更合适，接受云账号时 Warp 的团队同步仍然更合适。本仓库 https://github.com/magele758/agent-term 。桥接尖刀：`agent-term`
