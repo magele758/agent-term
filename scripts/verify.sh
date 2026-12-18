@@ -53,6 +53,33 @@ run gate xcrun swiftc "${target[@]}" -o "$OUT/gate" \
   "$ROOT/Sources/TermCore/Gate.swift" "$ROOT/Tests/Logic/gate.swift"
 run gate-run "$OUT/gate"
 
+overlay="$ROOT/.build-direct/hide-bridging.yaml"
+head="$ROOT/.build-direct/headless"
+if [[ -f "$head/SwiftTerm.swiftmodule" && -f "$overlay" ]]; then
+  typeset -a headTarget coreSrc
+  headTarget=(-sdk "$SDK" -target arm64-apple-macosx15.0 -vfsoverlay "$overlay")
+  coreSrc=("$ROOT"/Sources/TermCore/{Session,Screen,Pane,Workspace,Gate}.swift)
+  stale=0
+  for f in "${coreSrc[@]}"; do
+    [[ ! -f "$head/libTermCore.dylib" || "$f" -nt "$head/libTermCore.dylib" ]] && stale=1
+  done
+  if [[ "$stale" -eq 1 ]]; then
+    echo "== rebuild libTermCore =="
+    run rebuild-termcore xcrun swiftc "${headTarget[@]}" -I "$head" -L "$head" -lSwiftTerm \
+      -emit-module -emit-library -module-name TermCore -emit-module-path "$head/TermCore.swiftmodule" \
+      -Xlinker -install_name -Xlinker @rpath/libTermCore.dylib \
+      -o "$head/libTermCore.dylib" "${coreSrc[@]}"
+  fi
+  if [[ ! -x "$head/gate" || "$stale" -eq 1 || "$ROOT/Sources/GateCLI/main.swift" -nt "$head/gate" ]]; then
+    echo "== rebuild gate =="
+    run rebuild-gate xcrun swiftc "${headTarget[@]}" -I "$head" -L "$head" -lTermCore -lSwiftTerm \
+      -Xlinker -rpath -Xlinker @executable_path \
+      -emit-executable -o "$head/gate" "$ROOT/Sources/GateCLI/main.swift"
+  fi
+else
+  echo "SKIP gate rebuild (no headless SwiftTerm module)"
+fi
+
 if [[ -x "$ROOT/.build-direct/headless/TermCoreTests" && -x "$ROOT/.build-direct/headless/FeatureTests" ]]; then
   run core-tests env DYLD_LIBRARY_PATH="$ROOT/.build-direct/headless" "$ROOT/.build-direct/headless/TermCoreTests"
   run feature-tests env DYLD_LIBRARY_PATH="$ROOT/.build-direct/headless" "$ROOT/.build-direct/headless/FeatureTests"
@@ -73,6 +100,21 @@ if [[ -f "$head/SwiftTerm.swiftmodule" && -f "$overlay" ]]; then
   fi
 else
   echo "SKIP viewport (no headless SwiftTerm module)"
+fi
+
+if [[ -f "$ROOT/Sources/TermApp/AtctlIPC.swift" && -f "$ROOT/Tests/Logic/atctl.swift" ]]; then
+  run atctl xcrun swiftc "${target[@]}" -o "$OUT/atctl" \
+    "$ROOT/Sources/TermApp/AtctlIPC.swift" "$ROOT/Tests/Logic/atctl.swift"
+  run atctl-run "$OUT/atctl"
+else
+  echo "SKIP atctl (Tests/Logic/atctl.swift or AtctlIPC.swift missing)"
+fi
+
+
+if [[ -f "$ROOT/scripts/verify-atctl.mjs" ]]; then
+  run atctl-shims node "$ROOT/scripts/verify-atctl.mjs"
+else
+  echo "SKIP atctl shims (scripts/verify-atctl.mjs missing)"
 fi
 
 run agent node "$ROOT/scripts/verify-agent.mjs"

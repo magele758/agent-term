@@ -8,7 +8,7 @@ if CommandLine.arguments.count != 2 || CommandLine.arguments[1] != "check" {
 
 let data = FileHandle.standardInput.readDataToEndOfFile()
 let command = String(data: data, encoding: .utf8) ?? ""
-let gate = Gate(rules: [])
+let gate = Gate(rules: Gate.loadRules())
 switch gate.check(command) {
 case .allow:
     print("allow")

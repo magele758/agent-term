@@ -235,6 +235,7 @@ func vnodeCwd(_ pid: Int32) -> String? {
 }
 
 final class TermPane: NSView {
+    let paneId = "p-" + UUID().uuidString.lowercased()
     let term = AgentTermView(frame: .zero)
     private let badge = NSTextField(labelWithString: "")
     private let mark = PipBoyMark(frame: NSRect(x: 10, y: 10, width: PipBoyMark.side, height: PipBoyMark.side))
@@ -568,7 +569,7 @@ final class Settings: NSWindowController {
         let content = window!.contentView!
         let save = NSButton(title: "保存", target: self, action: #selector(commit))
         save.frame = NSRect(x: 330, y: 12, width: 74, height: 28)
-        save.bezelStyle = .rounded
+        save.bezelStyle = .inline
         save.autoresizingMask = [.minXMargin]
         content.addSubview(save)
 
@@ -608,7 +609,7 @@ final class Settings: NSWindowController {
         }
         let fonts = NSButton(title: "打开字体文件夹", target: self, action: #selector(openFonts))
         fonts.frame = NSRect(x: 92, y: y, width: 140, height: 24)
-        fonts.bezelStyle = .rounded
+        fonts.bezelStyle = .inline
         doc.addSubview(fonts)
         y += 32
         for (label, field, value) in rows {
@@ -741,10 +742,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var activityBuf = ""
     private var activityQueued = false
     private let activityLock = NSLock()
-    private var askFiles: [String: (URL, String)] = [:]
+    private let control = WindowControlPlane()
+    private var atctlServer: AtctlServer?
+    private var shownApproval: (token: UUID, id: String)?
     private var badgeText: String?
-    private static let askLock = NSLock()
-    private static var asking = Set<String>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = openTerminal(directory: nil, tabbed: false)
@@ -752,6 +753,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         buildMenu()
         applyLook()
+        startAtctl()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.handle(event) ?? event
         }
@@ -765,6 +767,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let dir = focusedPane(in: win)?.liveDirectory() { closedDirs.append(dir) }
         let others = NSApp.windows.filter { $0 !== win && $0.identifier?.rawValue == "agent-term" }
         if others.isEmpty {
+            atctlServer?.stop()
+            atctlServer = nil
             agentTask?.terminate()
             closedPanes.forEach { $0.term.terminate() }
             if let monitor { NSEvent.removeMonitor(monitor) }
@@ -1020,7 +1024,26 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         startRun(text)
     }
 
+    private func startAtctl() {
+        let server = AtctlServer(handler: self)
+        do {
+            try server.start()
+            atctlServer = server
+        } catch {
+            atctlServer = nil
+            NSLog("agent-term: atctl disabled: \(error)")
+        }
+    }
+
+    private func token(for win: NSWindow) -> UUID {
+        let id = ObjectIdentifier(win)
+        if sessionToken[id] == nil { noteSession(win) }
+        return sessionToken[id]!
+    }
+
     private func startRun(_ text: String) {
+        let token = token(for: window)
+        control.setRunning(token: token, true)
         running = true
         turns.append(("你", text))
         shell.dock.append("你", text)
@@ -1033,14 +1056,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shell.dock.setAttachment(nil)
         let cfg = self.cfg
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let reply = self?.run(prompt, cfg: cfg) ?? "agent 已取消"
+            let reply = self?.run(prompt, cfg: cfg, token: token) ?? "agent 已取消"
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.control.setRunning(token: token, false)
                 self.running = false
                 self.agentTask = nil
                 self.turns.append(("Agent", reply))
                 self.shell.dock.append("Agent", reply)
-                self.shell.dock.setState("空闲", color: NSColor.white.withAlphaComponent(0.7))
+                self.shell.dock.setState("空闲", color: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1).withAlphaComponent(0.7))
                 self.setBadges(nil)
                 self.refreshHint()
                 if self.window.isKeyWindow == false { NSApp.requestUserAttention(.informationalRequest) }
@@ -1082,8 +1106,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshHint()
     }
 
-    func presentApproval(id: String, line: String, dir: URL) {
-        askFiles[id] = (dir, line)
+    func presentApproval(token: UUID, id: String, line: String) {
+        shownApproval = (token, id)
         shell.setDockVisible(true)
         shell.dock.showApproval(id: id, command: line)
         shell.dock.setState("等你批", color: .systemOrange)
@@ -1093,17 +1117,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func finishApproval(_ id: String, allow: Bool) {
-        guard let (dir, line) = askFiles.removeValue(forKey: id) else { return }
-        let body = allow ? "allow" : "deny"
-        let tmp = dir.appendingPathComponent(id + ".res.tmp")
-        let res = dir.appendingPathComponent(id + ".res")
-        try? body.write(to: tmp, atomically: true, encoding: .utf8)
-        if FileManager.default.fileExists(atPath: res.path) {
-            _ = try? FileManager.default.replaceItemAt(res, withItemAt: tmp)
-        }
-        if FileManager.default.fileExists(atPath: tmp.path) {
-            try? FileManager.default.moveItem(at: tmp, to: res)
-        }
+        guard let shown = shownApproval, shown.id == id else { return }
+        let line = control.command(token: shown.token, id: id) ?? id
+        guard control.respond(token: shown.token, id: id, allow: allow) else { return }
+        shownApproval = nil
         shell.dock.clearApproval()
         shell.dock.append(allow ? "已允许" : "已拒绝", line)
         shell.dock.setState("运行中", color: .systemBlue)
@@ -1133,7 +1150,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func run(_ prompt: String, cfg: Config) -> String {
+    private func run(_ prompt: String, cfg: Config, token: UUID) -> String {
         let root = repoRoot()
         let script = root + "/agent/run.mjs"
         let core = root + "/../ppeng-agent-core"
@@ -1141,6 +1158,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .appendingPathComponent(".agent-term/ask")
             .appendingPathComponent(UUID().uuidString)
         try? FileManager.default.createDirectory(at: askDir, withIntermediateDirectories: true)
+        control.begin(token: token, askDir: askDir)
         defer { try? FileManager.default.removeItem(at: askDir) }
 
         let task = Process()
@@ -1151,6 +1169,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         env["AGENT_API_KEY"] = cfg.modelApiKey
         env["AGENT_CORE"] = core + "/packages/agent-loop/dist/"
         env["AGENT_ASK_DIR"] = askDir.path
+        env["AGENT_WORKSPACE_DIR"] = root
         let gate = root + "/.build-direct/headless/gate"
         if FileManager.default.fileExists(atPath: gate) { env["AGENT_GATE"] = gate }
         task.environment = env
@@ -1177,7 +1196,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let poll = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
         poll.schedule(deadline: .now(), repeating: .milliseconds(100))
-        poll.setEventHandler { pollAsks(askDir) }
+        poll.setEventHandler { [weak self] in self?.pollWindowAsks(token: token, dir: askDir) }
         poll.resume()
         task.waitUntilExit()
         poll.cancel()
@@ -1683,6 +1702,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let id = ObjectIdentifier(win)
         if let token = sessionToken.removeValue(forKey: id) {
             tabGroups.remove(token)
+            control.forget(token: token)
         }
         customTitles.removeValue(forKey: id)
         pinnedSessions.remove(id)
@@ -2100,24 +2120,83 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-private func pollAsks(_ dir: URL) {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-    for name in names where name.hasSuffix(".req") {
-        let id = String(name.dropLast(4))
-        if FileManager.default.fileExists(atPath: dir.appendingPathComponent(id + ".res").path) { continue }
-        guard App.claimAsk(id) else { continue }
-        let line = (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? ""
-        DispatchQueue.main.async {
-            (NSApp.delegate as? App)?.presentApproval(id: id, line: line, dir: dir)
+extension App {
+    fileprivate func pollWindowAsks(token: UUID, dir: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names where name.hasSuffix(".req") {
+            let id = String(name.dropLast(4))
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(id + ".res").path) { continue }
+            let line = (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? ""
+            guard control.noteAsk(token: token, id: id, command: line) else { continue }
+            DispatchQueue.main.async { [weak self] in
+                self?.presentApproval(token: token, id: id, line: line)
+            }
         }
     }
 }
 
-extension App {
-    fileprivate static func claimAsk(_ id: String) -> Bool {
-        askLock.lock()
-        defer { askLock.unlock() }
-        return asking.insert(id).inserted
+extension App: AtctlHandler {
+    private func tabToken(_ win: NSWindow) -> String {
+        "tb-" + token(for: win).uuidString.prefix(8).lowercased()
+    }
+
+    func atctlListLayout() -> [String: Any] {
+        let tabs: [[String: Any]] = sessions().map { win in
+            let token = token(for: win)
+            let status = control.phase(token: token)
+            let terminals: [[String: Any]] = panes(in: win).map { pane in
+                [
+                    "terminal": pane.paneId,
+                    "pane": pane.paneId,
+                    "status": status,
+                    "cwd": pane.liveDirectory(),
+                    "focused": pane === focusedPane(in: win),
+                ]
+            }
+            return [
+                "id": tabToken(win),
+                "name": sessionTitle(win),
+                "focused": win === window,
+                "terminals": terminals,
+            ]
+        }
+        return ["spaces": [["id": "agent-term", "name": "agent-term", "tabs": tabs]]]
+    }
+
+    func atctlStatus() -> [String: Any] {
+        let token = token(for: window)
+        return [
+            "space": "agent-term",
+            "tab": tabToken(window),
+            "focused_pane": focusedPane()?.paneId ?? "",
+            "pending_approvals": control.pendingApprovals(token: token),
+        ]
+    }
+
+    func atctlDo(method: String, payload: [String: Any]) -> (ok: Bool, body: [String: Any], error: String?) {
+        guard method == "approval.respond" else {
+            return (false, [:], "unsupported method: \(method)")
+        }
+        guard let id = payload["id"] as? String, id.isEmpty == false else {
+            return (false, [:], "id required")
+        }
+        guard let allow = payload["allow"] as? Bool else {
+            return (false, [:], "allow required")
+        }
+        let token = token(for: window)
+        let line = control.command(token: token, id: id) ?? id
+        guard control.respond(token: token, id: id, allow: allow) else {
+            return (false, [:], "no such approval")
+        }
+        if shownApproval?.id == id { shownApproval = nil }
+        shell.dock.clearApproval()
+        shell.dock.append(allow ? "已允许" : "已拒绝", line)
+        if control.phase(token: token) == "working" {
+            shell.dock.setState("运行中", color: .systemBlue)
+            setBadges("运行中")
+        }
+        refreshHint()
+        return (true, ["id": id, "allow": allow], nil)
     }
 }
 
